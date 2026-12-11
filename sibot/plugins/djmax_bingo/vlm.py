@@ -8,14 +8,16 @@ import io
 import json
 import re
 from collections import OrderedDict
+from dataclasses import replace
 
 import httpx
 from nonebot import logger
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import SecretStr
 
+from .claims import dhash
 from .formatting import DOWNLOAD_FAILED, MODEL_FAILED
-from .models import Analysis, Extraction
+from .models import Analysis, Extraction, Fingerprint
 from .rules import evaluate, unresolved_titles
 from .songs import SongIndex
 from .validate import check
@@ -142,9 +144,10 @@ class Downloader:
             self._client = None
 
 
-def prepare_image(payload: bytes) -> str | None:
-    """A JPEG data URL for the model, upright, or None for animations, tiny
-    images (such as stickers), and undecodable data."""
+def prepare_image(payload: bytes) -> tuple[str, str] | None:
+    """A JPEG data URL for the model, upright, and the image's difference hash;
+    or None for animations, tiny images (such as stickers), and undecodable
+    data."""
     try:
         with Image.open(io.BytesIO(payload)) as source:
             # Phone cameras save multi-picture JPEGs (MPO), which Pillow reports
@@ -155,11 +158,12 @@ def prepare_image(payload: bytes) -> str | None:
             image = ImageOps.exif_transpose(source).convert("RGB")
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
         return None
+    perceptual = dhash(image)
     image.thumbnail((_MAX_IMAGE_SIDE, _MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
     buffer = io.BytesIO()
     image.save(buffer, format="JPEG", quality=_JPEG_QUALITY)
     encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-    return f"data:image/jpeg;base64,{encoded}"
+    return f"data:image/jpeg;base64,{encoded}", perceptual
 
 
 class VLMClient:
@@ -235,7 +239,9 @@ class Scanner:
         self._cache: OrderedDict[str, Analysis] = OrderedDict()
 
     async def scan(self, url: str, *, use_cache: bool) -> Analysis | None:
-        """The verdict on one image, or None if it is not worth reading."""
+        """The verdict on one image, with its fingerprint, or None if it is not
+        worth reading. Cached verdicts keep their fingerprint, so a repost of a
+        screenshot costs no model call yet can still be told apart."""
         payload = await self._downloader.fetch(
             url, _MAX_IMAGE_BYTES, _DOWNLOAD_TIMEOUT_SECONDS
         )
@@ -245,10 +251,14 @@ class Scanner:
         if use_cache and (cached := self._cache.get(digest)) is not None:
             self._cache.move_to_end(digest)
             return cached
-        image_url = await asyncio.to_thread(prepare_image, payload)
-        if image_url is None:
+        prepared = await asyncio.to_thread(prepare_image, payload)
+        if prepared is None:
             return None
-        analysis = await self._analyze(image_url)
+        image_url, perceptual = prepared
+        analysis = replace(
+            await self._analyze(image_url),
+            fingerprint=Fingerprint(sha256=digest, dhash=perceptual),
+        )
         if analysis.extraction is not None:
             self._cache[digest] = analysis
             self._cache.move_to_end(digest)

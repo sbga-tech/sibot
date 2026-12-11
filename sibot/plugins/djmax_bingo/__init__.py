@@ -26,6 +26,7 @@ require("nonebot_plugin_localstore")
 import nonebot_plugin_localstore as localstore
 from nonebot_plugin_alconna.uniseg import At, UniMessage
 
+from .claims import screen
 from .commands import BingoCommand, CommandUsageError, parse_bingo_command
 from .config import Config
 from .formatting import (
@@ -40,7 +41,14 @@ from .formatting import (
     format_record,
     help_subtitle,
 )
-from .models import Analysis, BingoState, LastScanRecord, LitCell, PlayerState
+from .models import (
+    Analysis,
+    BingoState,
+    LastScanRecord,
+    LitCell,
+    PlayerState,
+    SeenImage,
+)
 from .render import render_board, render_help, render_rank
 from .rules import CELLS, Standing, completed_lines, places, rank, standing
 from .songs import SongIndex
@@ -185,32 +193,65 @@ async def _change_cells(
     """Light (or revoke) cells on a player's board and save it; None if nothing
     changed."""
     async with _state_lock:
-        player = _state.players.get(key, PlayerState())
-        lit = player.cells
-        changed = sorted(
-            (cell for cell in cells if (cell in lit) == revoke), key=CELLS.index
-        )
-        if not changed:
-            return None
+        return await _apply(key, cells, name=name, revoke=revoke, manual=manual)
+
+
+async def _submit(
+    key: str, analyses: Sequence[Analysis], *, name: str | None, light: bool
+) -> tuple[list[Analysis], _Change | None]:
+    """`analyses` of `key`'s screenshots, with those another player submitted
+    first rejected; if `light`, `key` claims the rest and their cells light."""
+    async with _state_lock:
         now = datetime.now(timezone.utc)
-        updated = player.model_copy(deep=True)
-        for cell in changed:
-            if revoke:
-                del updated.cells[cell]
-            else:
-                updated.cells[cell] = LitCell(lit_at=now, manual=manual)
-        if name:
-            updated.name = name
-        await _state_store.save(BingoState(players={**_state.players, key: updated}))
-        _state.players[key] = updated
-        lines_before = len(completed_lines(set(lit)))
-        current = standing(key, updated)
-        return _Change(
-            cells=tuple(changed),
-            new_lines=max(0, len(current.lines) - lines_before),
-            standing=current,
-            rank=_rank_of(key),
-        )
+        screened, claims = screen(_state.seen_images, analyses, key, now)
+        if not light:
+            return screened, None
+        change = await _apply(key, _accepted_cells(screened), name=name, claims=claims)
+        return screened, change
+
+
+async def _apply(  # noqa: PLR0913
+    key: str,
+    cells: Collection[str],
+    *,
+    name: str | None,
+    revoke: bool = False,
+    manual: bool = False,
+    claims: Sequence[SeenImage] = (),
+) -> _Change | None:
+    """Change cells and record claims, saving before memory changes; the
+    caller holds `_state_lock`. None if no cell changed."""
+    player = _state.players.get(key, PlayerState())
+    lit = player.cells
+    changed = sorted(
+        (cell for cell in cells if (cell in lit) == revoke), key=CELLS.index
+    )
+    if not changed and not claims:
+        return None
+    updated = player.model_copy(deep=True)
+    now = datetime.now(timezone.utc)
+    for cell in changed:
+        if revoke:
+            del updated.cells[cell]
+        else:
+            updated.cells[cell] = LitCell(lit_at=now, manual=manual)
+    if name:
+        updated.name = name
+    players = {**_state.players, key: updated} if changed else _state.players
+    seen = [*_state.seen_images, *claims]
+    await _state_store.save(BingoState(players=players, seen_images=seen))
+    _state.seen_images = seen
+    if not changed:
+        return None
+    _state.players[key] = updated
+    lines_before = len(completed_lines(set(lit)))
+    current = standing(key, updated)
+    return _Change(
+        cells=tuple(changed),
+        new_lines=max(0, len(current.lines) - lines_before),
+        standing=current,
+        rank=_rank_of(key),
+    )
 
 
 def _rank_of(key: str) -> int | None:
@@ -263,8 +304,8 @@ async def handle_screenshot(event: GroupMessageEvent) -> None:
         ]
         if not analyses:
             return
-        change = await _change_cells(
-            key, _accepted_cells(analyses), name=_display_name(event)
+        analyses, change = await _submit(
+            key, analyses, name=_display_name(event), light=True
         )
         _last_scans[key] = LastScanRecord(
             at=datetime.now(timezone.utc),
@@ -365,18 +406,19 @@ async def _check_reply(event: GroupMessageEvent, key: str) -> UniMessage:
     if not urls:
         record = _last_scans.get(key)
         return UniMessage.text(format_record(record) if record else NO_SCAN_RECORD)
-    analyses = [
+    scanned = [
         analysis
         for url in urls
         if (analysis := await _scanner.scan(url, use_cache=False)) is not None
     ]
     # Only the player's own screenshot lights their board, and only while the
-    # contest runs.
+    # contest runs; anyone's is still checked against earlier submissions.
     ended = _has_ended()
-    change = (
-        await _change_cells(key, _accepted_cells(analyses), name=_display_name(event))
-        if owner == event.get_user_id() and not ended
-        else None
+    analyses, change = await _submit(
+        _user_key(owner),
+        scanned,
+        name=_display_name(event),
+        light=owner == event.get_user_id() and not ended,
     )
     reply = UniMessage.text(
         format_check(analyses, change.cells if change else (), ended=ended)
@@ -439,7 +481,9 @@ driver = get_driver()
 @driver.on_startup
 async def start_djmax_bingo() -> None:
     if _targets:
-        _state.players.update((await _state_store.load()).players)
+        loaded = await _state_store.load()
+        _state.players.update(loaded.players)
+        _state.seen_images = loaded.seen_images
 
 
 @driver.on_shutdown

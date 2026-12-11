@@ -72,6 +72,7 @@ NO_PLAYED_ROUND = "没有已完成的回合"
 ROUND_SCORE_OUT_OF_RANGE = "回合分数超出范围"
 MISSING_MISSION = "缺少任务名"
 SPEED_OUT_OF_RANGE = "SPEED 超出范围"
+DUPLICATE_IMAGE = "该截图已由其他玩家提交"
 DOWNLOAD_FAILED = "图片下载失败"
 MODEL_FAILED = "识别服务暂不可用"
 

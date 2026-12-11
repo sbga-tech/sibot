@@ -77,11 +77,35 @@ class PlayerState(StateModel):
     cells: dict[str, LitCell] = Field(default_factory=dict)
 
 
+class SeenImage(StateModel):
+    """An accepted screenshot and the player who submitted it first."""
+
+    # `scope:user_id`.
+    owner: str
+    # Hex SHA-256 of the downloaded bytes.
+    sha256: str
+    # Hex 256-bit difference hash of a 17x16 greyscale thumbnail.
+    dhash: str
+    # Canonical JSON of the result fields read from it.
+    signature: str
+    claimed_at: datetime
+
+
 class BingoState(StateModel):
-    """Boards keyed by `scope:user_id`."""
+    """Boards keyed by `scope:user_id`, and the screenshots already used."""
 
     state_version: Literal[1] = 1
     players: dict[str, PlayerState] = Field(default_factory=dict)
+    # Absent from files written before duplicate checks; empty then.
+    seen_images: list[SeenImage] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class Fingerprint:
+    """What identifies a screenshot's image, exactly and perceptually."""
+
+    sha256: str
+    dhash: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,6 +118,8 @@ class Analysis:
     # Titles that did not resolve to a song in the database.
     unresolved: tuple[str, ...] = ()
     cells: frozenset[str] = frozenset()
+    # Set on every reading of a downloaded, decodable image.
+    fingerprint: Fingerprint | None = None
 
     @property
     def accepted(self) -> bool:
