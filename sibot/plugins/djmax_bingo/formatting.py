@@ -56,6 +56,9 @@ FIX_NEEDS_MENTION = "请 @ 要修改的成员。"
 NO_SCAN_RECORD = "还没有你的截图识别记录。"
 NO_READABLE_IMAGE = "没有可识别的图片。"
 ENDED_NOTE = "活动已截止，不再计入新成绩。"
+REVOKE_NEEDS_REPLY = "请回复要撤销的截图消息或 Bot 的点亮回复。"
+NO_SUBMISSION = "未找到该消息对应的点亮记录。"
+BANNED = "你已被取消本次活动资格。"
 
 # Sanity-check rejections.
 MISSING_SCORE = "缺少分数或准确率"
@@ -73,6 +76,7 @@ ROUND_SCORE_OUT_OF_RANGE = "回合分数超出范围"
 MISSING_MISSION = "缺少任务名"
 SPEED_OUT_OF_RANGE = "SPEED 超出范围"
 DUPLICATE_IMAGE = "该截图已由其他玩家提交"
+INCOMPLETE_SCREEN = "画面不完整（缺少模式与难度）"
 DOWNLOAD_FAILED = "图片下载失败"
 MODEL_FAILED = "识别服务暂不可用"
 
@@ -354,6 +358,18 @@ def format_lit(
 def format_fixed(name: str, cell: str, *, revoke: bool) -> str:
     action = "撤销" if revoke else "点亮"
     return f"已为 {name} {action} {cell} {CELL_LABELS[cell]}"
+
+
+def format_revoked(name: str, cells: Sequence[str]) -> str:
+    if not cells:
+        return f"已撤销 {name} 该消息的截图记录（未点亮格子）"
+    return f"已撤销 {name} 的 {format_cells(cells)}"
+
+
+def format_banned(name: str, *, off: bool) -> str:
+    if off:
+        return f"已恢复 {name} 的活动资格。"
+    return f"已取消 {name} 的活动资格，棋盘与截图记录已清除。"
 
 
 def format_record(record: LastScanRecord) -> str:

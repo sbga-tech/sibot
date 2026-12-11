@@ -5,11 +5,12 @@ from typing import Literal
 
 from .rules import CELLS
 
-BingoAction = Literal["board", "rank", "check", "fix", "help"]
+BingoAction = Literal["board", "rank", "check", "fix", "help", "revoke", "ban"]
 _BARE_ACTIONS: dict[str, BingoAction] = {
     "rank": "rank",
     "check": "check",
     "help": "help",
+    "revoke": "revoke",
 }
 
 
@@ -21,7 +22,7 @@ class CommandUsageError(ValueError):
 @dataclass(frozen=True, slots=True)
 class BingoCommand:
     action: BingoAction
-    # `fix` only: the cell to change, and whether to switch it off.
+    # `fix`: the cell to change. `fix` and `ban`: whether to switch it off.
     cell: str | None = None
     revoke: bool = False
 
@@ -38,4 +39,6 @@ def parse_bingo_command(text: str) -> BingoCommand:
         cell = cell.upper()
         if cell in CELLS and flags in ([], ["off"]):
             return BingoCommand("fix", cell=cell, revoke=bool(flags))
+    if action == "ban" and rest in ([], ["off"]):
+        return BingoCommand("ban", revoke=bool(rest))
     raise CommandUsageError

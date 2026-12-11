@@ -3,8 +3,9 @@
 import asyncio
 import time
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from typing import Any
 
 from nonebot import (
     get_driver,
@@ -24,21 +25,26 @@ from nonebot.rule import Rule
 require("nonebot_plugin_alconna")
 require("nonebot_plugin_localstore")
 import nonebot_plugin_localstore as localstore
-from nonebot_plugin_alconna.uniseg import At, UniMessage
+from nonebot_plugin_alconna.uniseg import At, Receipt, UniMessage
 
 from .claims import screen
 from .commands import BingoCommand, CommandUsageError, parse_bingo_command
 from .config import Config
 from .formatting import (
     ADMIN_ONLY,
+    BANNED,
     FIX_NEEDS_MENTION,
     NO_SCAN_RECORD,
+    NO_SUBMISSION,
     QUERY_FAILED_REPLY,
+    REVOKE_NEEDS_REPLY,
+    format_banned,
     format_check,
     format_fixed,
     format_help_hint,
     format_lit,
     format_record,
+    format_revoked,
     help_subtitle,
 )
 from .models import (
@@ -48,19 +54,21 @@ from .models import (
     LitCell,
     PlayerState,
     SeenImage,
+    Submission,
 )
 from .render import render_board, render_help, render_rank
 from .rules import CELLS, Standing, completed_lines, places, rank, standing
 from .songs import SongIndex
-from .storage import StateStore
+from .storage import ImageArchive, StateStore
 from .vlm import Downloader, Scanner, VLMClient
 
 __plugin_meta__ = PluginMetadata(
     name="DJMAX BINGO",
     description="识别群内 DJMAX RESPECT V 结算截图，自动点亮 5x5 BINGO 格并排名。",
     usage=(
-        "/bingo [@成员], /bingo rank, /bingo check, /bingo help, "
-        "/bingo fix @成员 <格号> [off]"
+        "/bingo [@成员], /bingo rank, /bingo check, /bingo help; "
+        "管理员：/bingo fix @成员 <格号> [off], /bingo revoke（回复消息）, "
+        "/bingo ban @成员 [off]"
     ),
     type="application",
     config=Config,
@@ -84,7 +92,8 @@ _scanner = Scanner(
     model=plugin_config.djmax_bingo_vlm_model,
 )
 _state_store = StateStore(localstore.get_data_file("djmax_bingo", "state.json"))
-# Loaded on startup; changed only through _change_cells, after the save.
+_archive = ImageArchive(localstore.get_data_dir("djmax_bingo") / "images")
+# Loaded on startup; changed only through _commit, after the save.
 _state = BingoState()
 _state_lock = asyncio.Lock()
 _last_scans: dict[str, LastScanRecord] = {}
@@ -122,11 +131,18 @@ def _has_ended() -> bool:
 
 
 def _is_screenshot(event: GroupMessageEvent) -> bool:
+    """A picture in a target chat from an eligible player while the contest
+    runs; banned players are dropped before anything is downloaded."""
     return (
         _in_target_chat(event)
         and not _has_ended()
+        and _user_key(event.get_user_id()) not in _state.banned
         and bool(_image_urls(event.get_message()))
     )
+
+
+def _is_admin(user_id: str) -> bool:
+    return user_id in _admins or _user_key(user_id) in _admins
 
 
 def _image_urls(message: Message) -> list[str]:
@@ -182,6 +198,18 @@ class _Change:
     rank: int | None
 
 
+# A submission waiting for the id of the bot's reply: owner and source message.
+_Pending = tuple[str, str]
+
+
+async def _commit(**fields: Any) -> None:
+    """Save the state with `fields` replaced, then change it in memory; the
+    caller holds `_state_lock`."""
+    await _state_store.save(_state.model_copy(update=fields))
+    for name, value in fields.items():
+        setattr(_state, name, value)
+
+
 async def _change_cells(
     key: str,
     cells: Collection[str],
@@ -197,17 +225,32 @@ async def _change_cells(
 
 
 async def _submit(
-    key: str, analyses: Sequence[Analysis], *, name: str | None, light: bool
+    key: str, analyses: Sequence[Analysis], *, name: str | None, source: str | None
 ) -> tuple[list[Analysis], _Change | None]:
     """`analyses` of `key`'s screenshots, with those another player submitted
-    first rejected; if `light`, `key` claims the rest and their cells light."""
+    first rejected. Given `source`, the message they came in, `key` claims the
+    rest, their cells light, the submission is recorded for admins to undo, and
+    the claimed images are archived; without it nothing changes."""
     async with _state_lock:
         now = datetime.now(timezone.utc)
         screened, claims = screen(_state.seen_images, analyses, key, now)
-        if not light:
+        if source is None:
             return screened, None
-        change = await _apply(key, _accepted_cells(screened), name=name, claims=claims)
-        return screened, change
+        change = await _apply(
+            key, _accepted_cells(screened), name=name, claims=claims, source=source
+        )
+    images = {
+        item.fingerprint.sha256: item.image
+        for item in screened
+        if item.fingerprint is not None and item.image is not None
+    }
+    for claim in claims:
+        if (payload := images.get(claim.sha256)) is not None:
+            try:
+                await _archive.keep(claim.sha256, payload)
+            except OSError:
+                logger.exception("DJMAX Bingo could not archive {}", claim.sha256)
+    return screened, change
 
 
 async def _apply(  # noqa: PLR0913
@@ -218,9 +261,10 @@ async def _apply(  # noqa: PLR0913
     revoke: bool = False,
     manual: bool = False,
     claims: Sequence[SeenImage] = (),
+    source: str | None = None,
 ) -> _Change | None:
-    """Change cells and record claims, saving before memory changes; the
-    caller holds `_state_lock`. None if no cell changed."""
+    """Change cells, record claims and the submission, and save; the caller
+    holds `_state_lock`. None if no cell changed."""
     player = _state.players.get(key, PlayerState())
     lit = player.cells
     changed = sorted(
@@ -237,13 +281,23 @@ async def _apply(  # noqa: PLR0913
             updated.cells[cell] = LitCell(lit_at=now, manual=manual)
     if name:
         updated.name = name
-    players = {**_state.players, key: updated} if changed else _state.players
-    seen = [*_state.seen_images, *claims]
-    await _state_store.save(BingoState(players=players, seen_images=seen))
-    _state.seen_images = seen
+    fields: dict[str, Any] = {}
+    if changed:
+        fields["players"] = {**_state.players, key: updated}
+    if claims:
+        fields["seen_images"] = [*_state.seen_images, *claims]
+    if source is not None:
+        submission = Submission(
+            owner=key,
+            source_message_id=source,
+            cells=list(changed),
+            sha256s=[claim.sha256 for claim in claims],
+            submitted_at=now,
+        )
+        fields["submissions"] = [*_state.submissions, submission]
+    await _commit(**fields)
     if not changed:
         return None
-    _state.players[key] = updated
     lines_before = len(completed_lines(set(lit)))
     current = standing(key, updated)
     return _Change(
@@ -254,8 +308,54 @@ async def _apply(  # noqa: PLR0913
     )
 
 
+async def _record_reply(pending: _Pending, receipt: Receipt) -> None:
+    """Note the bot's reply on the submission it announces, so replying to it
+    can revoke the submission even after the screenshot is recalled."""
+    reply_id = _sent_id(receipt)
+    owner, source = pending
+    if reply_id is None:
+        return
+    async with _state_lock:
+        waiting = [
+            item
+            for item in _state.submissions
+            if item.owner == owner
+            and item.source_message_id == source
+            and item.reply_message_id is None
+        ]
+        if not waiting:
+            return
+        await _commit(
+            submissions=[
+                item.model_copy(update={"reply_message_id": reply_id})
+                if any(item is entry for entry in waiting)
+                else item
+                for item in _state.submissions
+            ]
+        )
+
+
+def _sent_id(receipt: Receipt) -> str | None:
+    """The id of the first message sent; OneBot V11 reports it as
+    `{"message_id": N}`."""
+    for sent in receipt.msg_ids:
+        if isinstance(sent, dict) and "message_id" in sent:
+            return str(sent["message_id"])  # pyright: ignore[reportUnknownArgumentType]
+        if isinstance(sent, str | int):
+            return str(sent)
+    return None
+
+
+def _standings() -> list[Standing]:
+    """Ranked eligible players; a banned player's board is already cleared."""
+    banned = set(_state.banned)
+    return rank(
+        {key: item for key, item in _state.players.items() if key not in banned}
+    )
+
+
 def _rank_of(key: str) -> int | None:
-    standings = rank(_state.players)
+    standings = _standings()
     return next(
         (
             position
@@ -296,6 +396,7 @@ screenshot = on_message(rule=Rule(_is_screenshot), priority=20, block=False)
 @screenshot.handle()
 async def handle_screenshot(event: GroupMessageEvent) -> None:
     key = _user_key(event.get_user_id())
+    source = str(event.message_id)
     try:
         analyses = [
             analysis
@@ -305,11 +406,11 @@ async def handle_screenshot(event: GroupMessageEvent) -> None:
         if not analyses:
             return
         analyses, change = await _submit(
-            key, analyses, name=_display_name(event), light=True
+            key, analyses, name=_display_name(event), source=source
         )
         _last_scans[key] = LastScanRecord(
             at=datetime.now(timezone.utc),
-            analyses=tuple(analyses),
+            analyses=tuple(replace(item, image=None) for item in analyses),
             new_cells=change.cells if change else (),
         )
         if change is None:
@@ -323,7 +424,8 @@ async def handle_screenshot(event: GroupMessageEvent) -> None:
                 change.rank,
             )
         ).image(raw=await _board(key, change.cells))
-        await (UniMessage.reply(str(event.message_id)) + reply).send()
+        receipt = await (UniMessage.reply(source) + reply).send()
+        await _record_reply((key, source), receipt)
     except Exception:  # noqa: BLE001
         # Passive scanning never answers with errors.
         logger.exception("DJMAX Bingo screenshot scan failed")
@@ -342,6 +444,7 @@ async def handle_bingo_command(
 ) -> None:
     uni_argument = UniMessage.of(argument, bot=bot)
     text = uni_argument.extract_plain_text().strip()
+    pending: _Pending | None = None
     try:
         command = parse_bingo_command(text)
     except CommandUsageError:
@@ -349,26 +452,45 @@ async def handle_bingo_command(
     else:
         mentions = [segment.target for segment in uni_argument[At]]
         try:
-            reply = await _command_reply(command, bot, event, mentions)
+            reply, pending = await _command_reply(command, bot, event, mentions)
         except Exception:  # noqa: BLE001
             logger.exception("DJMAX Bingo command failed")
             reply = UniMessage.text(QUERY_FAILED_REPLY)
-    await reply.finish()
+    receipt = await reply.send()
+    if pending is not None:
+        try:
+            await _record_reply(pending, receipt)
+        except Exception:  # noqa: BLE001
+            logger.exception("DJMAX Bingo could not record a reply id")
 
 
 async def _command_reply(
     command: BingoCommand, bot: Bot, event: GroupMessageEvent, mentions: list[str]
-) -> UniMessage:
-    caller = event.get_user_id()
-    if command.action == "rank":
-        return await _rank_reply()
-    if command.action == "help":
-        return UniMessage.image(raw=await _help_image())
+) -> tuple[UniMessage, _Pending | None]:
+    """The reply, and for a `/bingo check` that submitted screenshots, the
+    submission the reply announces."""
     if command.action == "check":
-        return await _check_reply(event, _user_key(caller))
-    if command.action == "fix":
-        return await _fix_reply(command, bot, event, mentions)
-    target_id = mentions[0] if mentions else caller
+        return await _check_reply(event, _user_key(event.get_user_id()))
+    return await _plain_reply(command, bot, event, mentions), None
+
+
+async def _plain_reply(
+    command: BingoCommand, bot: Bot, event: GroupMessageEvent, mentions: list[str]
+) -> UniMessage:
+    match command.action:
+        case "rank":
+            return await _rank_reply()
+        case "help":
+            return UniMessage.image(raw=await _help_image())
+        case "fix":
+            return await _fix_reply(command, bot, event, mentions)
+        case "revoke":
+            return await _revoke_reply(event)
+        case "ban":
+            return await _ban_reply(command, bot, event, mentions)
+        case "board" | "check":
+            pass
+    target_id = mentions[0] if mentions else event.get_user_id()
     key = _user_key(target_id)
     fallback = (
         None
@@ -388,7 +510,7 @@ async def _help_image() -> bytes:
 
 
 async def _rank_reply() -> UniMessage:
-    standings = rank(_state.players)
+    standings = _standings()
     avatars = await _load_avatars([item.key for item in standings])
     names = [_name_of(item.key) for item in standings]
     positions = places(standings, _admins)
@@ -397,15 +519,22 @@ async def _rank_reply() -> UniMessage:
     )
 
 
-async def _check_reply(event: GroupMessageEvent, key: str) -> UniMessage:
+async def _check_reply(
+    event: GroupMessageEvent, key: str
+) -> tuple[UniMessage, _Pending | None]:
+    if key in _state.banned:
+        return UniMessage.text(BANNED), None
     urls = _image_urls(event.get_message())
     owner = event.get_user_id()
+    source = str(event.message_id)
     if not urls and event.reply is not None:
         urls = _image_urls(event.reply.message)
         owner = str(event.reply.sender.user_id)
+        source = str(event.reply.message_id)
     if not urls:
         record = _last_scans.get(key)
-        return UniMessage.text(format_record(record) if record else NO_SCAN_RECORD)
+        text = format_record(record) if record else NO_SCAN_RECORD
+        return UniMessage.text(text), None
     scanned = [
         analysis
         for url in urls
@@ -414,25 +543,25 @@ async def _check_reply(event: GroupMessageEvent, key: str) -> UniMessage:
     # Only the player's own screenshot lights their board, and only while the
     # contest runs; anyone's is still checked against earlier submissions.
     ended = _has_ended()
+    commits = owner == event.get_user_id() and not ended
     analyses, change = await _submit(
         _user_key(owner),
         scanned,
         name=_display_name(event),
-        light=owner == event.get_user_id() and not ended,
+        source=source if commits else None,
     )
     reply = UniMessage.text(
         format_check(analyses, change.cells if change else (), ended=ended)
     )
     if change is not None:
         reply = reply.image(raw=await _board(key, change.cells))
-    return reply
+    return reply, (key, source) if commits else None
 
 
 async def _fix_reply(
     command: BingoCommand, bot: Bot, event: GroupMessageEvent, mentions: list[str]
 ) -> UniMessage:
-    caller = event.get_user_id()
-    if caller not in _admins and _user_key(caller) not in _admins:
+    if not _is_admin(event.get_user_id()):
         return UniMessage.text(ADMIN_ONLY)
     if not mentions or command.cell is None:
         return UniMessage.text(FIX_NEEDS_MENTION)
@@ -450,6 +579,79 @@ async def _fix_reply(
     return UniMessage.text(
         format_fixed(_name_of(key, member_name), command.cell, revoke=command.revoke)
     ).image(raw=await _board(key, new_cells, name_fallback=member_name))
+
+
+async def _revoke_reply(event: GroupMessageEvent) -> UniMessage:
+    """Undo the submission(s) behind the replied-to message: the screenshot
+    message itself or the bot's announcement of it. Archived images stay."""
+    if not _is_admin(event.get_user_id()):
+        return UniMessage.text(ADMIN_ONLY)
+    if event.reply is None:
+        return UniMessage.text(REVOKE_NEEDS_REPLY)
+    target = str(event.reply.message_id)
+    async with _state_lock:
+        matched = [
+            item
+            for item in _state.submissions
+            if target in (item.source_message_id, item.reply_message_id)
+        ]
+        if not matched:
+            return UniMessage.text(NO_SUBMISSION)
+        owner = matched[0].owner
+        matched = [item for item in matched if item.owner == owner]
+        revoked = [
+            cell for cell in CELLS if any(cell in item.cells for item in matched)
+        ]
+        players = dict(_state.players)
+        if (player := players.get(owner)) is not None:
+            updated = player.model_copy(deep=True)
+            for cell in revoked:
+                updated.cells.pop(cell, None)
+            players[owner] = updated
+        freed = {(item.owner, sha) for item in matched for sha in item.sha256s}
+        await _commit(
+            players=players,
+            seen_images=[
+                image
+                for image in _state.seen_images
+                if (image.owner, image.sha256) not in freed
+            ],
+            submissions=[
+                item
+                for item in _state.submissions
+                if not any(item is entry for entry in matched)
+            ],
+        )
+    return UniMessage.text(format_revoked(_name_of(owner), revoked)).image(
+        raw=await _board(owner)
+    )
+
+
+async def _ban_reply(
+    command: BingoCommand, bot: Bot, event: GroupMessageEvent, mentions: list[str]
+) -> UniMessage:
+    """Exclude a player, clearing their board, claims, and submissions so that
+    screenshots they took from others are free again; or readmit them."""
+    if not _is_admin(event.get_user_id()):
+        return UniMessage.text(ADMIN_ONLY)
+    if not mentions:
+        return UniMessage.text(FIX_NEEDS_MENTION)
+    target_id = mentions[0]
+    key = _user_key(target_id)
+    name = _name_of(key, await _member_name(bot, event, target_id))
+    async with _state_lock:
+        if command.revoke:
+            await _commit(banned=[item for item in _state.banned if item != key])
+        else:
+            await _commit(
+                banned=sorted({*_state.banned, key}),
+                players={k: v for k, v in _state.players.items() if k != key},
+                seen_images=[i for i in _state.seen_images if i.owner != key],
+                submissions=[s for s in _state.submissions if s.owner != key],
+            )
+    if not command.revoke:
+        _last_scans.pop(key, None)
+    return UniMessage.text(format_banned(name, off=command.revoke))
 
 
 async def _load_avatars(keys: Sequence[str]) -> list[bytes | None]:
@@ -482,8 +684,8 @@ driver = get_driver()
 async def start_djmax_bingo() -> None:
     if _targets:
         loaded = await _state_store.load()
-        _state.players.update(loaded.players)
-        _state.seen_images = loaded.seen_images
+        for name in BingoState.model_fields:
+            setattr(_state, name, getattr(loaded, name))
 
 
 @driver.on_shutdown

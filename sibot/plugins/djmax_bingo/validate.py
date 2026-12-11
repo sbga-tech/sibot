@@ -2,6 +2,7 @@
 
 from .formatting import (
     BREAK_MISMATCH,
+    INCOMPLETE_SCREEN,
     JUDGMENTS_INVALID,
     MAX_1_TO_90_MISMATCH,
     MAX_100_MISMATCH,
@@ -35,12 +36,17 @@ def check(extraction: Extraction) -> str | None:
     match extraction.screen_type:
         case "freestyle":
             return (
-                _check_score(extraction)
+                _check_chart(extraction)
+                or _check_score(extraction)
                 or _check_judgments(extraction)
                 or _check_speed(extraction)
             )
         case "open_match":
-            return _check_score(extraction) or _check_open_match(extraction)
+            return (
+                _check_chart(extraction)
+                or _check_score(extraction)
+                or _check_open_match(extraction)
+            )
         case "ladder_result":
             return _check_ladder(extraction)
         case "mission_clear":
@@ -49,6 +55,14 @@ def check(extraction: Extraction) -> str | None:
             return None
         case _:
             return None
+
+
+def _check_chart(extraction: Extraction) -> str | None:
+    """A real screenshot can hide one of the mode and difficulty badges (a tight
+    crop, an overlay), but not both: that is a cut-out of the score area."""
+    if extraction.mode is None and extraction.difficulty is None:
+        return INCOMPLETE_SCREEN
+    return None
 
 
 def _check_score(extraction: Extraction) -> str | None:

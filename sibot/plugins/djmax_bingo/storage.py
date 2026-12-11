@@ -1,14 +1,20 @@
-"""Bingo boards persisted in one atomically replaced JSON file."""
+"""Bingo boards persisted in one atomically replaced JSON file, and the
+claimed screenshots kept as evidence."""
 
 import asyncio
+import io
 import json
 import os
 from pathlib import Path
 from uuid import uuid4
 
+from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 
 from .models import BingoState
+
+# Pillow format names whose usual file extension differs from the name.
+_EXTENSIONS = {"JPEG": "jpg", "MPO": "jpg"}
 
 
 class StateLoadError(RuntimeError):
@@ -48,24 +54,56 @@ class StateStore:
             raise StateLoadError from error
 
     def _save_sync(self, payload: str) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._path.with_name(f".{self._path.name}.{uuid4().hex}.tmp")
-        try:
-            with temporary.open("w", encoding="utf-8", newline="\n") as file:
-                file.write(payload)
-                file.flush()
-                os.fsync(file.fileno())
-            temporary.replace(self._path)
-            self._fsync_directory()
-        finally:
-            temporary.unlink(missing_ok=True)
+        _write_atomic(self._path, payload.encode())
 
-    def _fsync_directory(self) -> None:
-        try:
-            directory_fd = os.open(self._path.parent, os.O_RDONLY)
-        except OSError:
+
+class ImageArchive:
+    """Claimed screenshots as `<sha256>.<ext>`, written once and never
+    deleted, so a recalled message or a revoked claim leaves its evidence."""
+
+    def __init__(self, directory: Path) -> None:
+        self._directory = directory
+
+    async def keep(self, sha256: str, payload: bytes) -> None:
+        await asyncio.to_thread(self._keep_sync, sha256, payload)
+
+    def _keep_sync(self, sha256: str, payload: bytes) -> None:
+        if any(self._directory.glob(f"{sha256}.*")):
             return
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _write_atomic(self._directory / f"{sha256}.{_extension(payload)}", payload)
+
+
+def _extension(payload: bytes) -> str:
+    try:
+        with Image.open(io.BytesIO(payload)) as image:
+            name = image.format
+    except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
+        return "bin"
+    if name is None:
+        return "bin"
+    return _EXTENSIONS.get(name, name.lower())
+
+
+def _write_atomic(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("wb") as file:
+            file.write(payload)
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+        _fsync_directory(path.parent)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _fsync_directory(directory: Path) -> None:
+    try:
+        directory_fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)

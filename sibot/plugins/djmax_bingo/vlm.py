@@ -239,9 +239,10 @@ class Scanner:
         self._cache: OrderedDict[str, Analysis] = OrderedDict()
 
     async def scan(self, url: str, *, use_cache: bool) -> Analysis | None:
-        """The verdict on one image, with its fingerprint, or None if it is not
-        worth reading. Cached verdicts keep their fingerprint, so a repost of a
-        screenshot costs no model call yet can still be told apart."""
+        """The verdict on one image, with its fingerprint and bytes, or None if
+        it is not worth reading. Cached verdicts keep their fingerprint, so a
+        repost of a screenshot costs no model call yet can still be told
+        apart; the bytes are never cached."""
         payload = await self._downloader.fetch(
             url, _MAX_IMAGE_BYTES, _DOWNLOAD_TIMEOUT_SECONDS
         )
@@ -250,7 +251,7 @@ class Scanner:
         digest = hashlib.sha256(payload).hexdigest()
         if use_cache and (cached := self._cache.get(digest)) is not None:
             self._cache.move_to_end(digest)
-            return cached
+            return replace(cached, image=payload)
         prepared = await asyncio.to_thread(prepare_image, payload)
         if prepared is None:
             return None
@@ -264,7 +265,7 @@ class Scanner:
             self._cache.move_to_end(digest)
             while len(self._cache) > _CACHE_SIZE:
                 self._cache.popitem(last=False)
-        return analysis
+        return replace(analysis, image=payload)
 
     async def _analyze(self, image_url: str) -> Analysis:
         """Read the image, check the reading, and work out the cells it lights."""

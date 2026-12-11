@@ -91,13 +91,31 @@ class SeenImage(StateModel):
     claimed_at: datetime
 
 
+class Submission(StateModel):
+    """Cells and images one message's screenshots won, so an admin can undo
+    them by replying to that message or to the bot's answer to it."""
+
+    # `scope:user_id`.
+    owner: str
+    source_message_id: str
+    # The bot's reply announcing the result; None until it is sent.
+    reply_message_id: str | None = None
+    cells: list[str] = Field(default_factory=list)
+    sha256s: list[str] = Field(default_factory=list)
+    submitted_at: datetime
+
+
 class BingoState(StateModel):
-    """Boards keyed by `scope:user_id`, and the screenshots already used."""
+    """Boards keyed by `scope:user_id`, the screenshots already used, and the
+    record admins need to undo or exclude. Fields added after the first
+    release default to empty, so older files load unchanged."""
 
     state_version: Literal[1] = 1
     players: dict[str, PlayerState] = Field(default_factory=dict)
-    # Absent from files written before duplicate checks; empty then.
     seen_images: list[SeenImage] = Field(default_factory=list)
+    submissions: list[Submission] = Field(default_factory=list)
+    # `scope:user_id` of players excluded from the contest.
+    banned: list[str] = Field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +138,8 @@ class Analysis:
     cells: frozenset[str] = frozenset()
     # Set on every reading of a downloaded, decodable image.
     fingerprint: Fingerprint | None = None
+    # The downloaded bytes, for archiving a claimed screenshot; never cached.
+    image: bytes | None = field(default=None, repr=False, compare=False)
 
     @property
     def accepted(self) -> bool:
