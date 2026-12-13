@@ -47,6 +47,7 @@ _CODEX_MAIN_KEYS = {
 _CLAUDE_FIVE_HOUR_KEY = "five_hour"
 _CLAUDE_WEEKLY_KEY = "seven_day"
 _CLAUDE_MODEL_KEYS = {"seven_day_opus": "Opus", "seven_day_sonnet": "Sonnet"}
+_CLAUDE_SCOPED_PREFIX = "seven_day_model."
 _CLAUDE_EXTRA_USAGE_KEY = "extra_usage"
 
 
@@ -133,12 +134,7 @@ def _extract_account(
         five_hour = _single_window(
             rows, _CLAUDE_FIVE_HOUR_KEY, FIVE_HOUR_WINDOW_SECONDS
         )
-        models = tuple(
-            ModelWindowQuota(label=label, remaining_percent=remaining)
-            for row in rows
-            if (label := _CLAUDE_MODEL_KEYS.get(row.key)) is not None
-            and (remaining := _remaining(row)) is not None
-        )
+        models = _model_windows(rows)
         extra_usage = next(
             (
                 row.used_percent
@@ -160,6 +156,7 @@ def _extract_account(
             status=status,
             item=item,
             plan=plan,
+            models=models,
             tokens_per_percent=tokens_per_percent,
         )
     return _account(
@@ -174,6 +171,24 @@ def _extract_account(
         extra_usage_percent=extra_usage,
         tokens_per_percent=tokens_per_percent,
     )
+
+
+def _model_windows(rows: Sequence[QuotaRow]) -> tuple[ModelWindowQuota, ...]:
+    windows: list[ModelWindowQuota] = []
+    for row in rows:
+        scoped = row.key.startswith(_CLAUDE_SCOPED_PREFIX)
+        if scoped:
+            if row.scope != "model" or _window_seconds(row) != WEEKLY_WINDOW_SECONDS:
+                continue
+            slug = row.key.removeprefix(_CLAUDE_SCOPED_PREFIX)
+            label = (row.label or "").removeprefix("7d ").strip() or slug
+        else:
+            label = _CLAUDE_MODEL_KEYS.get(row.key)
+        if label and (remaining := _remaining(row)) is not None:
+            windows.append(
+                ModelWindowQuota(label, remaining, row.reset_at, scoped=scoped)
+            )
+    return tuple(windows)
 
 
 def _is_unstarted(rows: Sequence[QuotaRow], provider: Provider) -> bool:

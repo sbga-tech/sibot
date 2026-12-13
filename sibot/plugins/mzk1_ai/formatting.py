@@ -10,16 +10,16 @@ from .models import (
     AccountQuota,
     ClaudeResetGrant,
     CodexAccountResetCredits,
-    ForecastScenario,
     PoolForecast,
     Provider,
+    ProviderHistory,
     RankingMetric,
     RankingResponse,
-    UsageKey,
+    UsageProfile,
     UsageRanks,
     UsageTotals,
 )
-from .quota import is_login_invalid
+from .quota import PLAN_CAPACITIES, is_login_invalid
 
 DISPLAY_TIMEZONE = ZoneInfo("Asia/Shanghai")
 _HOURS_PER_DAY = 24
@@ -44,8 +44,18 @@ RANKING_TITLES: dict[RankingMetric, str] = {
     "cache": "缓存命中排名",
 }
 OTHER_MODELS_LABEL = "其他"
-USER_SHARE_TITLE = "用户占比"
-MODEL_SHARE_TITLE = "模型占比"
+QUOTA_TITLE = "额度"
+RESET_TITLE = "重置机会"
+AVAILABLE = "可用"
+POOL_REMAINING = "池剩余"
+WEEKLY = "周"
+FIVE_HOUR = "5h"
+MODEL_SHARE_TITLE = "模型构成"
+CACHE_MODELS_TITLE = "模型构成 · 按 Token"
+RANK_SCALE = "条长非线性 · 分段按占比"
+TOKEN = "Token"
+COST = "费用"
+REQUESTS = "请求"
 _FORECAST_PROBLEMS = {
     "no_accounts": "暂无账号",
     "missing_quota": "额度数据不完整",
@@ -68,27 +78,47 @@ def format_missing_grant_accounts(count: int) -> str:
     return f"{count} 个账号暂无数据"
 
 
-QUOTA_HISTORY_NOTE = "曲线为各账号周额度剩余，竖线为每天 0 点，空白为无数据"
+QUOTA_HISTORY_NOTE = "曲线为各账号周额度剩余，空白为未观测时段。"
+NO_OBSERVATIONS = "暂无观测"
+HISTORY_TOTAL = "累计消耗"
+DAILY_AVERAGE = "日均消耗"
+HISTORY_PEAK = "单日峰值"
+
+
+def window_reset(reset_at: datetime) -> str:
+    return f"{format_short_time(reset_at)} 重置"
 
 
 def format_history_title(days: int) -> str:
     return f"额度历史 · 近 {days} 天"
 
 
-def format_history_total(days: int, points: float) -> str:
-    return f"{days} 天共用 {format_percent(points)}"
+def format_unit(plan: str) -> str:
+    return f"{plan} = 100%"
 
 
-def format_daily_usage_title(unit_plan: str) -> str:
-    return f"每日消耗（{unit_plan}=100%）"
+def history_exclusion(provider: ProviderHistory) -> str | None:
+    failed = sum(account.spans is None for account in provider.accounts)
+    unknown = sum(
+        account.spans is not None
+        and account.plan not in PLAN_CAPACITIES[provider.provider]
+        for account in provider.accounts
+    )
+    reasons: list[str] = []
+    if failed:
+        reasons.append(f"{failed} 个查询失败")
+    if unknown:
+        reasons.append(f"{unknown} 个套餐无法换算")
+    return f"未计入：{'，'.join(reasons)}" if reasons else None
 
 
 def format_history_day(day: date, *, today: bool) -> str:
     return "今天" if today else f"{day:%m-%d}"
 
 
-def format_history_used(percent: float) -> str:
-    return f"用 {format_percent(percent)}"
+def format_history_used(percent: float, *, exhausted: bool) -> str:
+    prefix = "曾耗尽 · " if exhausted else ""
+    return f"{prefix}消耗 {format_percent(percent)}"
 
 
 def format_help(command: str) -> str:
@@ -121,11 +151,15 @@ USAGE_REJECTED = "无法查询：时间需在最近 365 天内。"
 
 USAGE_TREND_TITLE = "Token 趋势"
 USAGE_KEYS_TITLE = "API Key"
-_RANK_LABELS = (("tokens", "Token"), ("cost", "Cost"), ("req", "请求"))
+USAGE_DETAILS = "用量明细"
+USAGE_MODELS = "模型用量"
+_RANK_LABELS = (("tokens", TOKEN), ("cost", COST), ("req", REQUESTS))
 
 
-def format_usage_title(login: str, period: str, start: date, end: date) -> str:
-    return f"{login} · {format_period(period, start, end)}"
+def format_range(period: str, start: date, end: date) -> str:
+    label = format_period(period, start, end)
+    dates = _format_dates(start, end)
+    return label if label == dates else f"{label} · {dates}"
 
 
 def format_usage_empty(login: str, period: str, start: date, end: date) -> str:
@@ -139,49 +173,52 @@ def format_usage_ranks(ranks: UsageRanks) -> str:
         for key, label in _RANK_LABELS
         if (place := getattr(ranks, key)) is not None
     ]
-    return f"{' · '.join(places)}（共 {ranks.users} 人）"
+    return " · ".join([*places, f"共 {ranks.users} 人"])
 
 
-def format_usage_stats(totals: UsageTotals, days: int) -> list[tuple[str, str]]:
-    """Label and value of each figure on the usage card, in reading order;
-    daily averages only for periods longer than a day."""
+def format_usage_stats(totals: UsageTotals) -> list[tuple[str, str]]:
     success = totals.requests - totals.failed_requests
-    cache_rate = (
-        totals.cache_read_tokens / totals.input_tokens if totals.input_tokens else 0.0
+    hit = (
+        format_share(totals.cache_read_tokens / totals.input_tokens)
+        if totals.input_tokens
+        else "-"
     )
-    stats = [
-        ("请求", f"{totals.requests:,}"),
-        ("成功率", format_share(success / totals.requests) if totals.requests else "-"),
-        ("Token", format_tokens(totals.total_tokens)),
-        ("费用", format_cost(totals.cost_usd)),
+    return [
         ("输入", format_tokens(totals.input_tokens)),
         ("输出", format_tokens(totals.output_tokens)),
         ("推理", format_tokens(totals.reasoning_tokens)),
-        ("缓存命中", format_share(cache_rate)),
+        ("缓存读取", format_tokens(totals.cache_read_tokens)),
+        ("缓存写入", format_tokens(totals.cache_creation_tokens)),
+        ("缓存命中", hit),
+        ("失败请求", f"{totals.failed_requests:,}"),
+        ("成功率", format_share(success / totals.requests) if totals.requests else "-"),
     ]
-    if days > 1:
-        stats += [
-            ("日均请求", f"{totals.requests / days:,.1f}"),
-            ("日均 Token", format_tokens(totals.total_tokens / days)),
-            ("日均费用", format_cost(totals.cost_usd / days)),
-        ]
-    return stats
+
+
+def usage_average(profile: UsageProfile) -> str:
+    days = (profile.end_date - profile.start_date).days + 1
+    totals = profile.totals
+    return (
+        f"日均 {format_tokens(totals.total_tokens / days)} Token"
+        f" · {format_cost(totals.cost_usd / days)}"
+        f" · {totals.requests / days:,.1f} 次请求"
+    )
 
 
 def format_cost(value: float) -> str:
     return f"${value:,.2f}"
 
 
-def format_key_label(key: UsageKey) -> str:
-    label = f"{key.label} ••••{key.suffix}"
-    return f"{label}（已吊销）" if key.revoked else label
+def key_suffix(suffix: str, *, revoked: bool) -> str:
+    state = " · 已吊销" if revoked else ""
+    return f"••••{suffix}{state}"
 
 
-def format_key_usage(key: UsageKey) -> str:
-    return (
-        f"{format_tokens(key.total_tokens)} · {format_cost(key.cost_usd)}"
-        f" · {key.requests:,} 次"
-    )
+def usage_peak(start: str, unit: str, tokens: int) -> str:
+    time = format_bucket_label(start, unit)
+    if unit == "hour":
+        time += ":00"
+    return f"峰值 {format_tokens(tokens)} · {time}"
 
 
 def format_bucket_label(start: str, unit: str) -> str:
@@ -268,8 +305,8 @@ def format_user_count(user_count: int) -> str:
     return f"{user_count} 人"
 
 
-def format_other_users(user_count: int) -> str:
-    return f"其余 {user_count} 人"
+def rank_total(metric: RankingMetric, total: int) -> str:
+    return f"合计 {format_ranking_value(metric, total)}"
 
 
 def format_share(share: float) -> str:
@@ -277,7 +314,9 @@ def format_share(share: float) -> str:
     percent = share * 100
     if 0 < percent < 1:
         return "<1%"
-    return f"{percent:.0f}%"
+    if share < 1 and round(share, 3) == 1:
+        return ">99.9%"
+    return f"{percent:.1f}%" if not percent.is_integer() else f"{percent:.0f}%"
 
 
 def account_status(account: AccountQuota) -> str | None:
@@ -289,6 +328,25 @@ def account_status(account: AccountQuota) -> str | None:
     if account.status != "completed" or account.weekly is None:
         return "额度暂不可用"
     return None
+
+
+def subscription_expiry(until: datetime) -> str:
+    return f"订阅 {format_short_time(until)} 到期"
+
+
+def model_weekly(label: str) -> str:
+    return f"{label} 周"
+
+
+def account_details(account: AccountQuota) -> str:
+    details = [
+        f"{model.label} 剩 {format_percent(model.remaining_percent)}"
+        for model in account.models
+        if not model.scoped
+    ]
+    if account.extra_usage_percent is not None:
+        details.append(f"额外已用 {format_percent(account.extra_usage_percent)}")
+    return " · ".join(details)
 
 
 def reset_credit_lines(account: CodexAccountResetCredits) -> tuple[str, list[str]]:
@@ -309,7 +367,7 @@ def reset_credit_lines(account: CodexAccountResetCredits) -> tuple[str, list[str
         if credit.expires_at is not None
     )
     details = [
-        f"{amount} 次于 {format_short_time(expiry)} 过期"
+        f"{format_short_time(expiry)} 到期 {amount} 次"
         for expiry, amount in sorted(expiries.items())
     ]
     known_count = sum(expiries.values())
@@ -326,23 +384,24 @@ def reset_grant_status(grant: ClaudeResetGrant, now: datetime) -> tuple[str, boo
         return "已过期", False
     if grant.resets_left == 0:
         return "已用完", False
-    return f"剩 {grant.resets_left}/{grant.resets_total}", not grant.paused
+    active = not grant.paused and (grant.starts_at is None or grant.starts_at <= now)
+    return f"剩 {grant.resets_left}/{grant.resets_total}", active
 
 
 def reset_grant_details(grant: ClaudeResetGrant, now: datetime) -> str:
     """Expiry and usage conditions shared by every account holding the grant."""
     parts: list[str] = []
+    if grant.paused:
+        parts.append("已暂停")
     if grant.ends_at is not None:
         parts.append(f"{format_short_time(grant.ends_at)} 到期")
     windows = [label for key, label in _GRANT_CLEARS.items() if key in grant.clears]
     if windows:
-        parts.append(f"清空 {'/'.join(windows)}额度")
+        parts.append(f"重置 {'/'.join(windows)}额度")
     if grant.starts_at is not None and grant.starts_at > now:
         parts.append(f"{format_short_time(grant.starts_at)} 起可用")
     if grant.use_requires_limit:
         parts.append("额度用完后可用")
-    if grant.paused:
-        parts.append("已暂停")
     return " · ".join(parts)
 
 
@@ -403,45 +462,52 @@ def _grant_suffix(changes: tuple[ResetGrantChange, ...], *, with_expiry: bool) -
     return f"（{'；'.join(texts)}）"
 
 
-def forecast_lines(forecast: PoolForecast) -> list[str]:
-    """Pool summary lines, most important first."""
-    lines: list[str] = []
-    if forecast.remaining_points is not None:
-        remaining = f"池剩余 {forecast.remaining_points:.0f}%"
-        if forecast.available_points is not None and round(
-            forecast.available_points
-        ) != round(forecast.remaining_points):
-            remaining += f"，可用 {forecast.available_points:.0f}%"
-        if forecast.unit_plan is not None:
-            remaining += f"（{forecast.unit_plan}=100%）"
-        lines.append(remaining)
-    if forecast.estimated_tokens is not None:
-        lines.append(f"约剩 {format_tokens(forecast.estimated_tokens)} tokens")
-    if forecast.next_reset_at is not None:
-        lines.append(f"最早重置 {format_short_time(forecast.next_reset_at)}")
+def forecast_result(forecast: PoolForecast) -> str:
     if forecast.problem is not None:
-        if forecast.problem not in {"unstarted_window", "missing_history"}:
-            lines.append(_FORECAST_PROBLEMS[forecast.problem])
-    elif forecast.scenario is not None:
-        lines.append(_format_scenario(forecast.scenario, forecast))
-    if "routing_limited" in forecast.warnings:
-        lines.append("部分账号暂不可用")
-    return lines
-
-
-def _format_scenario(scenario: ForecastScenario, forecast: PoolForecast) -> str:
-    rate = f"当前 {scenario.burn_points_per_hour:.1f}%/h"
+        return _FORECAST_PROBLEMS[forecast.problem]
+    scenario = forecast.scenario
+    if scenario is None:
+        return ""
     if scenario.runway_hours is None:
-        return rate
+        return "近期无消耗"
     if scenario.runway_hours <= 0:
-        return f"{rate}，额度已见底"
+        return "可用额度已耗尽"
     if scenario.reaches_reset:
-        return f"{rate}，能撑到重置"
+        return "预计可撑到重置"
     exhaustion = forecast.generated_at + timedelta(hours=scenario.runway_hours)
-    return (
-        f"{rate}，约{_format_duration(scenario.runway_hours)}后"
-        f"（{format_time(exhaustion)}）耗尽"
-    )
+    duration = _format_duration(scenario.runway_hours)
+    return f"预计 {duration}后耗尽 · {format_short_time(exhaustion)}"
+
+
+def pool_balance(forecast: PoolForecast) -> str:
+    parts: list[str] = []
+    if (
+        forecast.remaining_points is not None
+        and forecast.available_points is not None
+        and round(forecast.remaining_points) != round(forecast.available_points)
+    ):
+        parts.append(f"{POOL_REMAINING} {format_percent(forecast.remaining_points)}")
+    if forecast.estimated_tokens is not None:
+        parts.append(f"池约剩 {format_tokens(forecast.estimated_tokens)} Token")
+    return " · ".join(parts)
+
+
+def forecast_details(forecast: PoolForecast) -> str:
+    parts: list[str] = []
+    if forecast.scenario is not None:
+        parts.append(f"消耗 {forecast.scenario.burn_points_per_hour:.1f}%/h")
+    if forecast.next_reset_at is not None:
+        parts.append(f"最早重置 {format_short_time(forecast.next_reset_at)}")
+    return " · ".join(parts)
+
+
+def forecast_source(forecast: PoolForecast) -> str:
+    parts: list[str] = []
+    if "routing_limited" in forecast.warnings:
+        parts.append("部分账号暂不可用")
+    if forecast.observed_at is not None:
+        parts.append(f"最早采样 {format_short_time(forecast.observed_at)}")
+    return " · ".join(parts)
 
 
 def format_tokens(value: float) -> str:

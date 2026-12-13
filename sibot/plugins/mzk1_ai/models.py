@@ -330,6 +330,8 @@ class WindowQuota:
 class ModelWindowQuota:
     label: str
     remaining_percent: float
+    reset_at: datetime | None = None
+    scoped: bool = False
 
 
 @dataclass(frozen=True, slots=True)
