@@ -50,6 +50,7 @@ AVAILABLE = "可用"
 POOL_REMAINING = "池剩余"
 WEEKLY = "周"
 FIVE_HOUR = "5h"
+USER_SHARE_TITLE = "用户占比"
 MODEL_SHARE_TITLE = "模型构成"
 CACHE_MODELS_TITLE = "模型构成 · 按 Token"
 TOKEN = "Token"
@@ -146,6 +147,7 @@ MENTION_NOT_LINKED = "对方还没有绑定 GitHub 用户。"
 USAGE_REJECTED = "无法查询：时间需在最近 365 天内。"
 
 
+USAGE_TITLE = "用量"
 USAGE_TREND_TITLE = "Token 趋势"
 USAGE_KEYS_TITLE = "API Key"
 USAGE_DETAILS = "用量明细"
@@ -300,6 +302,10 @@ def format_ranking_value(metric: RankingMetric, value: int) -> str:
 
 def format_user_count(user_count: int) -> str:
     return f"{user_count} 人"
+
+
+def format_other_users(user_count: int) -> str:
+    return f"其余 {user_count} 人"
 
 
 def rank_total(metric: RankingMetric, total: int) -> str:
