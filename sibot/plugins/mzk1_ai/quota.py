@@ -26,7 +26,15 @@ _HTTP_UNAUTHORIZED = 401
 # plan's full weekly quota is 100 pool points.
 UNIT_PLANS: dict[Provider, str] = {"codex": "plus", "claude": "pro"}
 PLAN_CAPACITIES: dict[Provider, dict[str, int]] = {
-    "codex": {"plus": 1, "pro-5x": 5, "pro-20x": 20},
+    "codex": {
+        "plus": 1,
+        "pro-5x": 5,
+        "pro-10x": 10,
+        "pro-20x": 20,
+        "pro-50x": 50,
+        # Keeper < v2.1.2 passes upstream `plan_type: "promax"` verbatim.
+        "promax": 50,
+    },
     "claude": {
         "pro": 1,
         "max-5x": 5,
