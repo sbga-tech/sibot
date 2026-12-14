@@ -52,7 +52,6 @@ WEEKLY = "周"
 FIVE_HOUR = "5h"
 MODEL_SHARE_TITLE = "模型构成"
 CACHE_MODELS_TITLE = "模型构成 · 按 Token"
-RANK_SCALE = "条长非线性 · 分段按占比"
 TOKEN = "Token"
 COST = "费用"
 REQUESTS = "请求"
@@ -83,10 +82,9 @@ NO_OBSERVATIONS = "暂无观测"
 HISTORY_TOTAL = "累计消耗"
 DAILY_AVERAGE = "日均消耗"
 HISTORY_PEAK = "单日峰值"
-
-
-def window_reset(reset_at: datetime) -> str:
-    return f"{format_short_time(reset_at)} 重置"
+HISTORY_EXHAUSTED = "曾耗尽"
+QUOTA_REMAINING = "剩余"
+QUOTA_RESET = "重置"
 
 
 def format_history_title(days: int) -> str:
@@ -116,9 +114,8 @@ def format_history_day(day: date, *, today: bool) -> str:
     return "今天" if today else f"{day:%m-%d}"
 
 
-def format_history_used(percent: float, *, exhausted: bool) -> str:
-    prefix = "曾耗尽 · " if exhausted else ""
-    return f"{prefix}消耗 {format_percent(percent)}"
+def format_history_used(percent: float) -> str:
+    return f"消耗 {format_percent(percent)}"
 
 
 def format_help(command: str) -> str:

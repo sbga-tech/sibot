@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import cache
-from math import log10
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -46,6 +45,7 @@ _LINE = "#D9DED9"
 _TRACK = "#E3E8E4"
 _ACCENT = "#176B59"
 _LIGHT = "#86AFA0"
+_FILL = "#E4EEEA"
 _WARN = "#A56618"
 _ERROR = "#B33C35"
 _FONT_DIR = Path("/usr/share/fonts/maple")
@@ -74,17 +74,25 @@ class _Text:
     def width(self) -> float:
         return self.font.getlength(self.text) / _SCALE
 
-    def fit(self, width: float) -> "_Text":
+    def fit(self, width: float, *, middle: bool = False) -> "_Text":
+        """Shorten with an ellipsis at the end, or in the middle to keep both ends."""
         if self.width <= width:
             return self
+
+        def cut(keep: int) -> str:
+            if not middle:
+                return self.text[:keep] + "…"
+            head = (keep + 1) // 2
+            return self.text[:head] + "…" + self.text[len(self.text) - keep + head :]
+
         low, high = 0, len(self.text)
         while low + 1 < high:
             mid = (low + high) // 2
-            if self.font.getlength(self.text[:mid] + "…") <= width * _SCALE:
+            if self.font.getlength(cut(mid)) <= width * _SCALE:
                 low = mid
             else:
                 high = mid
-        return replace(self, text=self.text[:low] + "…")
+        return replace(self, text=cut(low))
 
 
 class _Canvas:
@@ -168,13 +176,15 @@ class _Canvas:
         return buffer.getvalue()
 
 
-def _figures(canvas: _Canvas, figures: Sequence[tuple[str, str]]) -> None:
+def _figures(
+    canvas: _Canvas, figures: Sequence[tuple[str, str]], *, size: int = 22
+) -> None:
     slot = _SPAN / len(figures)
     items = [
-        _Text(value, 22, _ACCENT if not i else _INK, bold=True)
+        _Text(value, size, _ACCENT if not i else _INK, bold=True)
         for i, (_, value) in enumerate(figures)
     ]
-    size = min(22, int(22 * (slot - 6) / max(item.width for item in items)))
+    size = min(size, int(size * (slot - 6) / max(item.width for item in items)))
     for index, ((label, _), item) in enumerate(zip(figures, items, strict=True)):
         x = _LEFT + slot * index
         canvas.text(x, _Text(label, 12, _MUTED))
@@ -216,13 +226,28 @@ def render_quota(
         )
         if forecast:
             _forecast(canvas, forecast)
-        for account in group:
-            canvas.rule()
-            _account(
-                canvas,
-                account,
-                window_active=window_activity.get(account.credential_id),
+        windows = [
+            _windows(account, window_active=window_activity.get(account.credential_id))
+            for account in group
+        ]
+        # Labels hug their bars, so each provider only reserves what it uses.
+        label_width = min(
+            _LABEL_MAX,
+            max(
+                (_Text(label, 12).width for rows in windows for label, _, _ in rows),
+                default=0,
+            ),
+        )
+        if label_width:
+            canvas.y += 6
+            canvas.text(
+                _PERCENT_RIGHT, _Text(fmt.QUOTA_REMAINING, 11, _MUTED), right=True
             )
+            canvas.text(_RIGHT, _Text(fmt.QUOTA_RESET, 11, _MUTED), right=True)
+            canvas.y += 10
+        for account, rows in zip(group, windows, strict=True):
+            canvas.rule()
+            _account(canvas, account, rows, label_width)
     return canvas.render()
 
 
@@ -232,8 +257,13 @@ def _forecast(canvas: _Canvas, forecast: PoolForecast) -> None:
     if points is None:
         points = forecast.remaining_points
         label = fmt.POOL_REMAINING
-    balance = _Text(fmt.pool_balance(forecast), 11, _MUTED)
-    inline = False
+    verdict = _Text(fmt.forecast_result(forecast), 13, _INK, bold=True)
+    if forecast.problem:
+        verdict = replace(verdict, color=_MUTED)
+    elif forecast.scenario and forecast.scenario.reaches_reset is False:
+        verdict = replace(verdict, color=_ERROR)
+    elif forecast.scenario and forecast.scenario.reaches_reset:
+        verdict = replace(verdict, color=_ACCENT)
     if points is not None:
         canvas.y += 3
         number = _Text(
@@ -242,85 +272,104 @@ def _forecast(canvas: _Canvas, forecast: PoolForecast) -> None:
         caption = _Text(label, 13, bold=True)
         canvas.text(_LEFT, number)
         canvas.text(_LEFT + number.width + 6, caption, dy=13)
-        inline = number.width + 6 + caption.width + 8 + balance.width <= _SPAN
-        if inline:
-            canvas.text(_RIGHT, balance, right=True, dy=15)
+        if verdict.text and number.width + caption.width + 18 + verdict.width <= _SPAN:
+            canvas.text(_RIGHT, verdict, right=True, dy=13)
+            verdict = replace(verdict, text="")
         canvas.y += 34
-    if not inline:
-        canvas.wrap(balance)
-    result = fmt.forecast_result(forecast)
-    if result:
-        color = _MUTED if forecast.problem else _INK
-        if forecast.scenario and forecast.scenario.reaches_reset is False:
-            color = _ERROR
-        canvas.wrap(_Text(result, 14, color, bold=True))
-    canvas.wrap(_Text(fmt.forecast_details(forecast), 12))
+    canvas.wrap(verdict)
+    canvas.wrap(_Text(fmt.pool_balance(forecast), 12, _MUTED))
+    canvas.wrap(_Text(fmt.forecast_details(forecast), 12, _MUTED))
     canvas.wrap(_Text(fmt.forecast_source(forecast), 11, _MUTED))
 
 
-def _account(
-    canvas: _Canvas, account: AccountQuota, *, window_active: bool | None
-) -> None:
-    canvas.row(
-        _Text(account.display_name, 14, bold=True),
-        _Text(account.plan or "", 12, _MUTED),
-    )
-    if status := fmt.account_status(account):
-        color = _MUTED if account.status == "unstarted" else _ERROR
-        canvas.row(_Text(status, 12, color))
+_Window = tuple[str, WindowQuota | ModelWindowQuota, bool]
+
+
+def _windows(account: AccountQuota, *, window_active: bool | None) -> list[_Window]:
+    """Label, window and whether its reset time means anything, in display order."""
+    rows: list[_Window] = []
     if account.five_hour:
-        _window(canvas, fmt.FIVE_HOUR, account.five_hour, show_reset=True)
-    weekly = account.weekly
-    if weekly:
+        rows.append((fmt.FIVE_HOUR, account.five_hour, True))
+    if weekly := account.weekly:
         # A full, idle weekly window has a rolling reset timestamp.
         active = (
             weekly.exhausted
             or weekly.remaining_percent < _FULL
             or window_active is True
         )
-        _window(canvas, fmt.WEEKLY, weekly, show_reset=active)
-    for model in account.models:
-        if model.scoped:
-            _window(canvas, fmt.model_weekly(model.label), model, show_reset=True)
+        rows.append((fmt.WEEKLY, weekly, active))
+    rows.extend(
+        (fmt.model_weekly(model.label), model, True)
+        for model in account.models
+        if model.scoped
+    )
+    return rows
+
+
+def _account(
+    canvas: _Canvas,
+    account: AccountQuota,
+    windows: Sequence[_Window],
+    label_width: float,
+) -> None:
+    note = None
     until = account.subscription_active_until
-    if weekly and until is not None and until <= weekly.reset_at:
-        canvas.row(_Text(fmt.subscription_expiry(until), 12, _WARN))
+    if status := fmt.account_status(account):
+        note = _Text(status, 12, _MUTED if account.status == "unstarted" else _ERROR)
+    elif account.weekly and until is not None and until <= account.weekly.reset_at:
+        note = _Text(fmt.subscription_expiry(until), 12, _WARN)
+    plan = _Text(account.plan or "", 11, _MUTED).fit(72)
+    space = (
+        _SPAN - (note.width + 12 if note else 0) - (plan.width + 8 if plan.text else 0)
+    )
+    name = _Text(account.display_name, 14, bold=True).fit(space)
+    canvas.text(_LEFT, name)
+    canvas.text(_LEFT + name.width + 8, plan, dy=3)
+    if note:
+        canvas.text(_RIGHT, note, right=True, dy=2)
+    canvas.y += 21
+    for label, window, show_reset in windows:
+        _window(canvas, label, window, label_width, show_reset=show_reset)
     canvas.wrap(_Text(fmt.account_details(account), 11, _MUTED))
 
 
-_WINDOW_LABEL_WIDTH = 60
+_LABEL_MAX = 72
+_PERCENT_RIGHT = 296
+_PERCENT_WIDTH = 38
 
 
 def _window(
     canvas: _Canvas,
     label: str,
     window: WindowQuota | ModelWindowQuota,
+    label_width: float,
     *,
     show_reset: bool,
 ) -> None:
     exhausted = isinstance(window, WindowQuota) and window.exhausted
     remaining = 0.0 if exhausted else max(0.0, min(window.remaining_percent, _FULL))
     color = _ERROR if not remaining else _WARN if remaining <= _LOW else _ACCENT
-    caption = _Text(label, 12, _MUTED)
-    if caption.width > _WINDOW_LABEL_WIDTH:
-        canvas.wrap(caption)
-    else:
-        canvas.text(_LEFT, caption)
-    start = _LEFT + _WINDOW_LABEL_WIDTH + 8
-    width = 212 - start
-    canvas.rect(start, 8, width, 5, _TRACK)
-    canvas.rect(start, 8, width * remaining / _FULL, 5, color)
     canvas.text(
-        256, _Text(fmt.format_percent(remaining), 13, color, bold=True), right=True
+        _LEFT + label_width,
+        _Text(label, 12, _MUTED).fit(label_width),
+        right=True,
     )
+    start = _LEFT + label_width + 8
+    width = _PERCENT_RIGHT - _PERCENT_WIDTH - start
+    canvas.rect(start, 7, width, 6, _TRACK)
+    canvas.rect(start, 7, width * remaining / _FULL, 6, color)
+    percent = _Text(fmt.format_percent(remaining), 13, _INK)
+    if color != _ACCENT:
+        percent = replace(percent, color=color, bold=True)
+    canvas.text(_PERCENT_RIGHT, percent, right=True)
     if show_reset and window.reset_at is not None:
         canvas.text(
             _RIGHT,
-            _Text(fmt.window_reset(window.reset_at), 11, _MUTED),
+            _Text(fmt.format_short_time(window.reset_at), 11, _MUTED),
             dy=2,
             right=True,
         )
-    canvas.y += 19
+    canvas.y += 20
 
 
 # ---------------------------------------------------------------- time series
@@ -411,6 +460,7 @@ def _history_section(
                 (fmt.DAILY_AVERAGE, fmt.format_percent(total / overview.days)),
                 (peak_label, fmt.format_percent(peak)),
             ],
+            size=18,
         )
         canvas.y += 6
         _columns(canvas, points, labels, history=True)
@@ -424,26 +474,32 @@ def _history_section(
 def _history_account(
     canvas: _Canvas, overview: QuotaHistoryOverview, account: AccountHistory
 ) -> None:
+    tag = None
     if account.spans is None:
         status = _Text(fmt.QUERY_FAILED, 12, _ERROR)
     elif not account.spans:
         status = _Text(fmt.NO_OBSERVATIONS, 12, _MUTED)
     else:
-        used = fmt.format_history_used(
-            account.used_percent, exhausted=account.exhausted
-        )
-        status = _Text(used, 12, _WARN if account.exhausted else _INK)
+        status = _Text(fmt.format_history_used(account.used_percent), 12)
+        if account.exhausted:
+            tag = _Text(fmt.HISTORY_EXHAUSTED, 11, _WARN)
+    status_width = status.width + (tag.width + 8 if tag else 0)
     plan = _Text(account.plan or "", 11, _MUTED).fit(72)
     name = _Text(account.display_name, 13, bold=True).fit(
-        _SPAN - plan.width - status.width - 20
+        _SPAN - plan.width - status_width - 20
     )
     canvas.text(_LEFT, name)
     canvas.text(_LEFT + name.width + 8, plan, dy=2)
     canvas.text(_RIGHT, status, right=True, dy=1)
+    if tag:
+        canvas.text(_RIGHT - status.width - 8, tag, right=True, dy=2)
     canvas.y += 19
     if account.spans:
         canvas.paste(_LEFT, _sparkline(overview, account.spans))
         canvas.y += _SPARK_HEIGHT
+
+
+_WEEK = 7
 
 
 def _sparkline(
@@ -453,18 +509,25 @@ def _sparkline(
     width, height = _SPAN * scale, _SPARK_HEIGHT * scale
     image = Image.new("RGB", (width, height), _BG)
     draw = ImageDraw.Draw(image)
-    for i in range(1, overview.days):
-        x = round(width * i / overview.days)
-        draw.line((x, 0, x, height), fill=_LINE, width=scale // 2)
     pixels_per_second = width / (overview.days * 86400)
-    previous: RemainingSpan | None = None
-    previous_y = 0
+    steps: list[tuple[RemainingSpan, int, int, int]] = []
     for span in spans:
         left = round((span.start - overview.start).total_seconds() * pixels_per_second)
         right = round((span.end - overview.start).total_seconds() * pixels_per_second)
         y = round(
             (1 - span.remaining_percent / _FULL) * (height - 3 * scale) + 1.5 * scale
         )
+        draw.rectangle((left, y, right, height), fill=_FILL)
+        steps.append((span, left, right, y))
+    # Long ranges mark whole weeks back from today instead of every midnight.
+    step = 1 if overview.days <= _TICKS else _WEEK
+    for i in range(1, overview.days):
+        if (overview.days - i) % step == 0:
+            x = round(width * i / overview.days)
+            draw.line((x, 0, x, height), fill=_LINE, width=scale // 2)
+    previous: RemainingSpan | None = None
+    previous_y = 0
+    for span, left, right, y in steps:
         if previous and previous.end == span.start:
             draw.line((left, previous_y, left, y), fill=_ACCENT, width=scale)
         color = _ERROR if span.remaining_percent == 0 else _ACCENT
@@ -478,8 +541,8 @@ def _sparkline(
 # ---------------------------------------------------------------- ranking
 
 _AVATAR = 28
-_MODEL_LIMIT = 10
-_BAR_HEIGHT = 6
+_MODEL_LIMIT = 8
+_BAR_HEIGHT = 8
 _SEGMENT_MIN = 4
 # OKLCH families in usage order: vivid, lighter, deeper. Shift hue within
 # each family so the darker stop stays chromatic even at chat thumbnail size.
@@ -532,32 +595,30 @@ def render_ranking(
     canvas = _Canvas(fmt.RANKING_TITLES[metric], ranking.generated_at)
     entries = ranking.entries
     period = fmt.format_range(ranking.period, ranking.start_date, ranking.end_date)
-    canvas.row(
-        _Text(period, 13, bold=True),
-        _Text(fmt.format_user_count(len(entries)), 12, _MUTED),
-    )
-    if ranking.matcher:
-        canvas.wrap(_Text(ranking.matcher, 12, _MUTED))
+    scope = [period, ranking.matcher] if ranking.matcher else [period]
+    meta = _Text(" · ".join([*scope, fmt.format_user_count(len(entries))]), 12, _MUTED)
     cache_rate = metric == "cache"
     total = 0 if cache_rate else sum(entry.value for entry in entries)
-    if not cache_rate:
-        canvas.row(
-            _Text(fmt.rank_total(metric, total), 16, _ACCENT, bold=True),
-            _Text(fmt.RANK_SCALE, 11, _MUTED),
-        )
+    summary = _Text(fmt.rank_total(metric, total), 14, _ACCENT, bold=True)
+    if cache_rate:
+        canvas.wrap(meta)
+    elif meta.width + summary.width + 8 <= _SPAN:
+        canvas.row(meta, summary)
+    else:
+        canvas.wrap(meta)
+        canvas.row(summary)
     models: Counter[str] = Counter()
     for entry in entries:
         for model in entry.models:
             models[model.model] += model.value
     models = +models
     colors = _model_colors(models)
-    maximum = None if cache_rate else max(entry.value for entry in entries)
     for entry, avatar in zip(entries, avatars, strict=True):
         canvas.rule(7)
         value = fmt.format_ranking_value(metric, entry.value)
         share = fmt.format_share(entry.value / total) if total else ""
         _rank_identity(canvas, entry, avatar, value, share)
-        _rank_bar(canvas, entry, maximum, colors)
+        _rank_bar(canvas, entry, colors, rate=cache_rate)
     if models:
         canvas.rule(12, strong=True)
         title = fmt.CACHE_MODELS_TITLE if cache_rate else fmt.MODEL_SHARE_TITLE
@@ -604,18 +665,21 @@ def _rank_identity(
 
 
 def _rank_bar(
-    canvas: _Canvas, entry: RankingEntry, maximum: int | None, colors: Mapping[str, str]
+    canvas: _Canvas, entry: RankingEntry, colors: Mapping[str, str], *, rate: bool
 ) -> None:
+    """Cache rates fill a 0-100% track; additive metrics show the model mix.
+
+    Heavy-tail rankings span thousands of times from first to last, so the
+    amount is left to the number above the bar.
+    """
     x = 88
     span = _RIGHT - x
-    canvas.rect(x, 0, span, _BAR_HEIGHT, _TRACK)
-    if maximum is None:
+    if rate:
+        canvas.rect(x, 0, span, _BAR_HEIGHT, _TRACK)
         canvas.rect(x, 0, span * entry.value / _CACHE_PPM, _BAR_HEIGHT, _ACCENT)
-    elif entry.value > 0:
-        # Each decade below the leader adds one to the denominator.
-        width = span / (1 + log10(maximum / entry.value))
+    else:
         values = {model.model: model.value for model in entry.models}
-        _composition(canvas, x, width, values, colors)
+        _composition(canvas, x, span, values, colors)
     canvas.y += _BAR_HEIGHT + 1
 
 
@@ -627,7 +691,7 @@ def _composition(
     colors: Mapping[str, str],
 ) -> None:
     total = sum(values.values())
-    canvas.rect(x, 0, width, _BAR_HEIGHT, _OTHER if total else _ACCENT)
+    canvas.rect(x, 0, width, _BAR_HEIGHT, _OTHER if total else _TRACK)
     if not total:
         return
     end = x + width
@@ -673,7 +737,7 @@ def _model_colors(totals: Mapping[str, int]) -> dict[str, str]:
 
 def _model_share(canvas: _Canvas, name: str, color: str, share: float) -> None:
     canvas.rect(_LEFT, 6, 8, 8, color)
-    canvas.text(_LEFT + 16, _Text(name, 12).fit(_SPAN - 70))
+    canvas.text(_LEFT + 16, _Text(name, 12).fit(_SPAN - 70, middle=True))
     canvas.text(_RIGHT, _Text(fmt.format_share(share), 12), right=True)
     canvas.y += 21
 
@@ -769,16 +833,14 @@ def _usage_table(
             suffix = ""
             color = _INK
         item = _Text(name, 12, color)
-        if isinstance(row, UsageModel) and item.width > name_width:
-            canvas.wrap(item)
-        else:
-            canvas.text(_LEFT, item.fit(name_width))
+        if suffix:
+            tail = _Text(suffix, 11, _MUTED)
+            item = item.fit(name_width - tail.width - 6)
+            canvas.text(_LEFT + item.width + 6, tail, dy=1)
+        canvas.text(_LEFT, item.fit(name_width, middle=True))
         for x, value in zip(columns, values, strict=True):
             canvas.text(x, _Text(value, 12, color), right=True)
         canvas.y += 20
-        if suffix:
-            canvas.text(_LEFT, _Text(suffix, 11, _MUTED))
-            canvas.y += 18
 
 
 # ---------------------------------------------------------------- reset
