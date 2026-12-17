@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "snapshot_date": "2026-12-11",
+  "snapshot_date": "2026-12-18",
   "songs": [
     {
       "id": 0,
@@ -3064,9 +3064,9 @@
       "is_nb_ranger": false,
       "sc_levels": {
         "4B": 4,
-        "5B": 7,
-        "6B": 3,
-        "8B": 5
+        "5B": 5,
+        "6B": 2,
+        "8B": 4
       },
       "is_long_version": false
     },
@@ -19636,7 +19636,7 @@
       "aliases": [
         "Code:Limette"
       ],
-      "composer": "Reku Mochizuki ",
+      "composer": "Reku Mochizuki",
       "dlc": "CP",
       "is_collab": false,
       "chinese_artists": [],
@@ -19648,6 +19648,480 @@
         "4B": 14,
         "5B": 13,
         "6B": 14,
+        "8B": 14
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 847,
+      "name": "atashidesu (feat. Hatsune Miku)",
+      "display_name": "atashidesu (feat. Hatsune Miku)",
+      "aliases": [
+        "atashidesu (feat. Hatsune Miku)",
+        "私です (feat. 初音ミク)",
+        "私です (feat. Hatsune Miku)",
+        "atashidesu",
+        "私です"
+      ],
+      "composer": "Sobrem",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "228",
+      "bpm_ge_200": true,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 14,
+        "5B": 14,
+        "6B": 14,
+        "8B": 14
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 848,
+      "name": "Cattleya",
+      "display_name": "Cattleya",
+      "aliases": [
+        "Cattleya"
+      ],
+      "composer": "onoken",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "140",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 13,
+        "5B": 12,
+        "6B": 11,
+        "8B": 11
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 849,
+      "name": "CRAVING",
+      "display_name": "CRAVING",
+      "aliases": [
+        "CRAVING"
+      ],
+      "composer": "SAINT MILLER",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "105~150",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 11,
+        "5B": 11,
+        "6B": 12,
+        "8B": 11
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 850,
+      "name": "Cross Destiny (feat. Moreen)",
+      "display_name": "Cross Destiny (feat. Moreen)",
+      "aliases": [
+        "Cross Destiny (feat. Moreen)",
+        "Cross Destiny"
+      ],
+      "composer": "INFX",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "173",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 5,
+        "5B": 7,
+        "6B": 8,
+        "8B": 8
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 851,
+      "name": "delphinium",
+      "display_name": "delphinium",
+      "aliases": [
+        "delphinium"
+      ],
+      "composer": "Ruxxi",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "160",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 12,
+        "5B": 13,
+        "6B": 12,
+        "8B": 12
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 852,
+      "name": "Eternal Devotion",
+      "display_name": "Eternal Devotion",
+      "aliases": [
+        "Eternal Devotion"
+      ],
+      "composer": "Carbon Systems",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "160",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 12,
+        "5B": 13,
+        "6B": 13,
+        "8B": 12
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 853,
+      "name": "Eternalize",
+      "display_name": "Eternalize",
+      "aliases": [
+        "Eternalize"
+      ],
+      "composer": "causeluve",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "150",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 10,
+        "5B": 12,
+        "6B": 11,
+        "8B": 11
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 854,
+      "name": "Femme Fatale",
+      "display_name": "Femme Fatale",
+      "aliases": [
+        "Femme Fatale"
+      ],
+      "composer": "M2U x Guriri",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "160",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 10,
+        "5B": 11,
+        "6B": 13,
+        "8B": 12
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 855,
+      "name": "INTEGRAL ELEMENT",
+      "display_name": "INTEGRAL ELEMENT",
+      "aliases": [
+        "INTEGRAL ELEMENT"
+      ],
+      "composer": "kuro",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "193",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 14,
+        "5B": 15,
+        "6B": 15,
+        "8B": 15
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 856,
+      "name": "INTO THE CHAOS",
+      "display_name": "INTO THE CHAOS",
+      "aliases": [
+        "INTO THE CHAOS"
+      ],
+      "composer": "Yuta Imai",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "195",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 14,
+        "5B": 14,
+        "6B": 15,
+        "8B": 15
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 857,
+      "name": "Load It Up (feat. GIL HAK MI, RVNBAEK)",
+      "display_name": "Load It Up (feat. GIL HAK MI, RVNBAEK)",
+      "aliases": [
+        "Load It Up (feat. GIL HAK MI, RVNBAEK)",
+        "Load It Up"
+      ],
+      "composer": "MINIMONSTER",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "194",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 13,
+        "5B": 12,
+        "6B": 13,
+        "8B": 13
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 858,
+      "name": "NB RANGER : Eternal Promise (feat. A.MON, JUNGMATO)",
+      "display_name": "NB RANGER : Eternal Promise (feat. A.MON, JUNGMATO)",
+      "aliases": [
+        "NB RANGER : Eternal Promise (feat. A.MON, JUNGMATO)",
+        "NB RANGER : Eternal Promise"
+      ],
+      "composer": "NieN",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "200",
+      "bpm_ge_200": true,
+      "bpm_le_100": false,
+      "is_nb_ranger": true,
+      "sc_levels": {
+        "4B": 12,
+        "5B": 14,
+        "6B": 14,
+        "8B": 14
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 859,
+      "name": "New Way (feat. Juffie)",
+      "display_name": "New Way (feat. Juffie)",
+      "aliases": [
+        "New Way (feat. Juffie)",
+        "New Way"
+      ],
+      "composer": "eeu",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "172",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 6,
+        "5B": 7,
+        "6B": 7,
+        "8B": 7
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 860,
+      "name": "overdose (feat. Furu)",
+      "display_name": "overdose (feat. Furu)",
+      "aliases": [
+        "overdose (feat. Furu)",
+        "overdose"
+      ],
+      "composer": "ESAI",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "138",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 7,
+        "5B": 8,
+        "6B": 8,
+        "8B": 9
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 861,
+      "name": "PARALLAX TRACE (feat. H1AH)",
+      "display_name": "PARALLAX TRACE (feat. H1AH)",
+      "aliases": [
+        "PARALLAX TRACE (feat. H1AH)",
+        "PARALLAX TRACE"
+      ],
+      "composer": "Springhead",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "185",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 12,
+        "5B": 10,
+        "6B": 12,
+        "8B": 12
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 862,
+      "name": "Rush (feat. SUMMER CAKE)",
+      "display_name": "Rush (feat. SUMMER CAKE)",
+      "aliases": [
+        "Rush (feat. SUMMER CAKE)",
+        "Rush"
+      ],
+      "composer": "ned x chomin",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "136",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 9,
+        "5B": 9,
+        "6B": 8,
+        "8B": 8
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 863,
+      "name": "SPIKE!!! (feat. Letsu)",
+      "display_name": "SPIKE!!! (feat. Letsu)",
+      "aliases": [
+        "SPIKE!!! (feat. Letsu)",
+        "SPIKE!!!"
+      ],
+      "composer": "VOLTA",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "158",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 12,
+        "5B": 11,
+        "6B": 11,
+        "8B": 11
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 864,
+      "name": "Sync-Holic (feat. VOYOON)",
+      "display_name": "Sync-Holic (feat. VOYOON)",
+      "aliases": [
+        "Sync-Holic (feat. VOYOON)",
+        "Sync-Holic"
+      ],
+      "composer": "IMLAY x Silly Silky",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "132",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 8,
+        "5B": 7,
+        "6B": 7,
+        "8B": 8
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 865,
+      "name": "To. Jealousy (feat. uyu)",
+      "display_name": "To. Jealousy (feat. uyu)",
+      "aliases": [
+        "To. Jealousy (feat. uyu)",
+        "To. Jealousy"
+      ],
+      "composer": "Miiro",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "123",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 9,
+        "5B": 8,
+        "6B": 7,
+        "8B": 11
+      },
+      "is_long_version": false
+    },
+    {
+      "id": 866,
+      "name": "When We Fade",
+      "display_name": "When We Fade",
+      "aliases": [
+        "When We Fade"
+      ],
+      "composer": "VoidRover",
+      "dlc": "VS1",
+      "is_collab": false,
+      "chinese_artists": [],
+      "bpm": "180",
+      "bpm_ge_200": false,
+      "bpm_le_100": false,
+      "is_nb_ranger": false,
+      "sc_levels": {
+        "4B": 13,
+        "5B": 13,
+        "6B": 13,
         "8B": 14
       },
       "is_long_version": false
